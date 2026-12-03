@@ -1016,6 +1016,22 @@ body {
   border-bottom-color: var(--accent);
 }
 
+.overall-performance-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.overall-performance-head .block-title {
+  margin: 0;
+}
+
+.overall-performance-table {
+  max-width: 960px;
+}
+
 /* Support Report trend chart */
 
 .support-trend-chart .trend-controls {

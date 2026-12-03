@@ -167,7 +167,7 @@ SUPPORT_REPORT_CACHE_KEY = "dashboard-support-report"
 # Bump whenever this module's output shape or underlying metric logic
 # changes - see `milestones_report.py:MILESTONES_REPORT_CACHE_VERSION` for
 # why (same cache has no schema of its own).
-SUPPORT_REPORT_CACHE_VERSION = 25
+SUPPORT_REPORT_CACHE_VERSION = 26
 
 # Separate raw key (not versioned/aged like the main report - see
 # `cache.read_raw`) for the trend chart's accumulating history log.
@@ -513,6 +513,45 @@ def _build_weekly_sla_cohorts(
             }
         )
     return rows
+
+
+def _iso_to_epoch(value: Optional[str]) -> Optional[float]:
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(value).timestamp()
+    except ValueError:
+        return None
+
+
+def _cohort_ticket_resolved(ticket: Dict[str, Any]) -> bool:
+    """A cohort ticket is resolved when its conversation is closed or its
+    Intercom ticket status is one that stops the resolution clock."""
+    if ticket.get("state") == "closed":
+        return True
+    return (ticket.get("ticketState") or "") in RESOLVED_TICKET_STATES
+
+
+def _attach_resolution_touches(cohorts: List[Dict[str, Any]], engagement: Dict[str, Any]) -> None:
+    """How many Stellic replies it took to resolve each finished cohort ticket.
+
+    A touch is one human teammate message to the partner (the same messages
+    the engagement series counts: not internal notes, not bots). Replies after
+    the resolution time don't count. Tickets whose parts were never fetched
+    are left unset so they aren't treated as zero touches."""
+    by_ticket = engagement.get("byTicket") or {}
+    for week in cohorts:
+        for ticket in week.get("tickets") or []:
+            if not _cohort_ticket_resolved(ticket):
+                continue
+            cid = str(ticket.get("id"))
+            if cid not in by_ticket:
+                continue
+            close_at = _iso_to_epoch(ticket.get("closedAt"))
+            times = by_ticket[cid]
+            if close_at:
+                times = [t for t in times if t <= close_at]
+            ticket["stellicTouches"] = len(times)
 
 
 def _current_week_start(now: float) -> float:
@@ -1557,6 +1596,9 @@ def build_support_report(client: Optional[IntercomClient] = None) -> Dict[str, A
         for area in AREAS
     ]
 
+    weekly_cohorts = _build_weekly_sla_cohorts(cohort_raw, reply_overrides, now, company_map)
+    _attach_resolution_touches(weekly_cohorts, engagement)
+
     report = {
         "generatedAt": datetime.now(timezone.utc).isoformat(),
         "asOf": datetime.fromtimestamp(now, timezone.utc).isoformat(),
@@ -1567,7 +1609,7 @@ def build_support_report(client: Optional[IntercomClient] = None) -> Dict[str, A
         "weekStartAt": datetime.fromtimestamp(week_start, timezone.utc).isoformat(),
         "frTargetHours": FR_TARGET_HOURS,
         "resTargetDays": RES_TARGET_DAYS,
-        "weeklyCohorts": _build_weekly_sla_cohorts(cohort_raw, reply_overrides, now, company_map),
+        "weeklyCohorts": weekly_cohorts,
         "dailyEngagement": _build_daily_engagement(ku_updated, engagement, cohort_since, now, company_map),
         "engagement": {
             "complete": engagement["complete"],

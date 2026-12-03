@@ -1509,6 +1509,7 @@ let supportReportActiveMetric = "totalOpenKU";
 const SUPPORT_REPORT_SUBTABS = [
   { key: "open", label: "Open Tickets" },
   { key: "performance", label: "SLA Performance" },
+  { key: "overall", label: "Overall Performance" },
   { key: "partner", label: "Partner Report" },
   { key: "stats", label: "Stats" },
 ];
@@ -4284,6 +4285,150 @@ function renderSupportReportTrendChart() {
     </div>`;
 }
 
+function supportReportOverallAsOfMs(data) {
+  const parsed = data && data.generatedAt ? new Date(data.generatedAt).getTime() : NaN;
+  return Number.isNaN(parsed) ? Date.now() : parsed;
+}
+
+function supportReportOverallOpenTickets(data) {
+  const byId = new Map();
+  supportReportTicketsForMetric(data, "totalOpenKU").forEach((ticket) => {
+    const id = ticket.id != null ? String(ticket.id) : "";
+    if (id) byId.set(id, ticket);
+  });
+  return [...byId.values()];
+}
+
+function supportReportOverallAgeDays(ticket, asOfMs) {
+  const created = ticket.createdAt ? new Date(ticket.createdAt).getTime() : NaN;
+  if (Number.isNaN(created)) return null;
+  return (asOfMs - created) / 86400000;
+}
+
+function supportReportOverallMedian(values) {
+  if (!values.length) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+function supportReportOverallFormatDays(days) {
+  if (days === null) return "—";
+  const rounded = Math.round(days * 10) / 10;
+  return `${rounded} ${rounded === 1 ? "day" : "days"}`;
+}
+
+function supportReportOverallPercent(tickets) {
+  const graded = tickets.filter((ticket) => ticket.frLabel === "Met" || ticket.frLabel === "Not Met");
+  if (!graded.length) return "—";
+  const met = graded.filter((ticket) => ticket.frLabel === "Met").length;
+  return `${Math.round((1000 * met) / graded.length) / 10}%`;
+}
+
+function supportReportOverallTouches(tickets) {
+  const counts = tickets.map((ticket) => ticket.stellicTouches).filter((count) => typeof count === "number");
+  if (!counts.length) return "—";
+  return String(Math.round((counts.reduce((sum, count) => sum + count, 0) / counts.length) * 10) / 10);
+}
+
+function supportReportOverallWeeks(data) {
+  return [...((data && data.weeklyCohorts) || [])]
+    .filter((week) => week.weekStartAt)
+    .sort((a, b) => new Date(a.weekStartAt) - new Date(b.weekStartAt))
+    .slice(-4);
+}
+
+function supportReportOverallTable(data) {
+  const asOfMs = supportReportOverallAsOfMs(data);
+  const open = supportReportOverallOpenTickets(data);
+  const ages = open.map((ticket) => supportReportOverallAgeDays(ticket, asOfMs)).filter((age) => age !== null);
+  const olderThan30 = ages.filter((age) => age > 30).length;
+  const weeks = supportReportOverallWeeks(data);
+  const currentWeek = data && data.weekStartAt;
+  const columns = weeks.map((week) => ({
+    label: `Week of ${formatTrendDate(week.weekStartAt)}${week.weekStartAt === currentWeek ? " (so far)" : ""}`,
+  }));
+  const asOfNow = (value) => {
+    const cells = weeks.map(() => "—");
+    if (cells.length) cells[cells.length - 1] = value;
+    return cells;
+  };
+  const weekTickets = weeks.map((week) => week.tickets || []);
+  const rows = [
+    { label: "Open Key User Tickets", cells: asOfNow(String(open.length)) },
+    { label: "Key User Tickets open for more than 30 days", cells: asOfNow(String(olderThan30)) },
+    { label: "New Key User tickets", cells: weekTickets.map((tickets) => String(tickets.length)) },
+    { label: "First reply within 24 hours", cells: weekTickets.map(supportReportOverallPercent) },
+    {
+      label: "Median age of open tickets",
+      cells: asOfNow(supportReportOverallFormatDays(supportReportOverallMedian(ages))),
+    },
+    { label: "Number of touches to resolution", cells: weekTickets.map(supportReportOverallTouches) },
+  ];
+  return { columns, rows };
+}
+
+function supportReportOverallClipboardHtml(table) {
+  const cells = (text, tag) => `<${tag}>${escapeHtml(text)}</${tag}>`;
+  const head = `<tr>${cells("Metric", "th")}${table.columns.map((column) => cells(column.label, "th")).join("")}</tr>`;
+  const body = table.rows
+    .map((row) => `<tr>${cells(row.label, "td")}${row.cells.map((value) => cells(value, "td")).join("")}</tr>`)
+    .join("");
+  return `<table><thead>${head}</thead><tbody>${body}</tbody></table>`;
+}
+
+async function copySupportReportOverallTable(button) {
+  const table = supportReportOverallTable(supportReportData);
+  const plain = [
+    ["Metric", ...table.columns.map((column) => column.label)].join("\t"),
+    ...table.rows.map((row) => [row.label, ...row.cells].join("\t")),
+  ].join("\n");
+  const html = supportReportOverallClipboardHtml(table);
+  try {
+    if (navigator.clipboard && window.ClipboardItem) {
+      await navigator.clipboard.write([
+        new ClipboardItem({
+          "text/html": new Blob([html], { type: "text/html" }),
+          "text/plain": new Blob([plain], { type: "text/plain" }),
+        }),
+      ]);
+    } else {
+      await navigator.clipboard.writeText(plain);
+    }
+    button.textContent = "Copied";
+  } catch (err) {
+    button.textContent = "Copy failed";
+  }
+  window.setTimeout(() => {
+    if (button.isConnected) button.textContent = "Copy for Notion";
+  }, 2000);
+}
+
+function renderSupportReportOverall() {
+  const table = supportReportOverallTable(supportReportData);
+  const head = table.columns.map((column) => `<th class="num">${escapeHtml(column.label)}</th>`).join("");
+  const body = table.rows
+    .map(
+      (row) =>
+        `<tr><td>${escapeHtml(row.label)}</td>${row.cells
+          .map((value) => `<td class="num">${escapeHtml(value)}</td>`)
+          .join("")}</tr>`
+    )
+    .join("");
+  return `
+    <div class="squad-block">
+      <div class="overall-performance-head">
+        <h3 class="block-title">Overall Performance</h3>
+        <button type="button" class="btn btn-primary btn-sm" data-support-overall-copy>Copy for Notion</button>
+      </div>
+      <table class="data-table overall-performance-table">
+        <thead><tr><th>Metric</th>${head}</tr></thead>
+        <tbody>${body}</tbody>
+      </table>
+      <p class="empty-note">The columns are the last four Pacific weeks, Monday to Monday, oldest first. New Key User tickets are the Key User tickets created that week. First reply within 24 hours and touches to resolution use those same tickets: a reply counts when it landed within 24 business hours, and a touch is a Stellic teammate's message to the partner before the ticket was resolved. Open tickets, tickets open more than 30 days, and median age are the whole open queue as of this report, shown on the latest week. Internal notes and bot replies are not touches.</p>
+    </div>`;
+}
+
 function renderSupportReport(data) {
   if (!els.supportReportContainer) return;
   closeAllSupportReportMultiSelectMenus();
@@ -4363,6 +4508,14 @@ function renderSupportReport(data) {
     return;
   }
 
+  if (supportReportSubtab === "overall") {
+    els.supportReportContainer.innerHTML = `
+    ${subtabBar}
+    ${renderSupportReportOverall()}`;
+    updateSupportReportUpdatedAt(data);
+    return;
+  }
+
   els.supportReportContainer.innerHTML = `
     ${subtabBar}
     ${renderSupportReportTrendChart()}
@@ -4408,6 +4561,12 @@ function updateSupportReportUpdatedAt(data) {
 
 if (els.supportReportContainer) {
   els.supportReportContainer.addEventListener("click", (event) => {
+    const copyOverall = event.target.closest("[data-support-overall-copy]");
+    if (copyOverall) {
+      copySupportReportOverallTable(copyOverall);
+      return;
+    }
+
     const subtabBtn = event.target.closest(".support-subtab-btn");
     if (subtabBtn) {
       const next = subtabBtn.dataset.supportSubtab;
