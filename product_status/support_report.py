@@ -6,12 +6,11 @@ breakdown - those require the skill's manually-uploaded Vitally CSV, which
 isn't available to this service; it shows area-level totals only).
 
 ## The 5 metrics (Key User tickets only - see the skill for the full spec)
-1. Total open KU tickets - open + snoozed, excluding any already marked
-   with a status in `RESOLVED_TICKET_STATES` ("Resolved", "Waiting on fix
-   confirmation", "Won't fix", "Submitted feature request", "Waiting on
-   Partner (Info needed)", "Waiting on Partner (confirm resolution)"). A
-   ticket can be in one of those while its conversation is still technically
-   open in Intercom.
+1. Total open KU tickets - open + snoozed, excluding "Resolved", "Waiting
+   on fix confirmation", "Won't fix", and "Submitted feature request".
+   "Waiting on Partner (Info needed)" and "Waiting on Partner (confirm
+   resolution)" stay in this count. A ticket can carry one of the excluded
+   statuses while its conversation is still technically open in Intercom.
 2. New KU tickets this week - created since the start of the current
    calendar week, regardless of current state.
 3. KU tickets closed this week - first closed (`statistics.first_close_at`)
@@ -20,8 +19,11 @@ isn't available to this service; it shows area-level totals only).
 4. Out of first-response SLA - no genuine admin/bot reply within
    `FR_TARGET_HOURS` *business* hours (weekends don't tick), including
    never-answered.
-5. Out of resolution SLA - open more than `RES_TARGET_DAYS` calendar days
-   AND priority is Urgent or High.
+5. Out of resolution SLA - the resolution clock is still running, the
+   ticket is older than `RES_TARGET_DAYS` calendar days, AND priority is
+   Urgent or High. A status in `RESOLVED_TICKET_STATES` has stopped that
+   clock, so it is not a live miss here (the weekly cohort still grades
+   Met or Breached at the stop).
 
 "This week" (metrics 2 and 3) is a **calendar week-to-date** counter, not a
 rolling trailing-N-days window: it's everything since the most recent
@@ -167,7 +169,7 @@ SUPPORT_REPORT_CACHE_KEY = "dashboard-support-report"
 # Bump whenever this module's output shape or underlying metric logic
 # changes - see `milestones_report.py:MILESTONES_REPORT_CACHE_VERSION` for
 # why (same cache has no schema of its own).
-SUPPORT_REPORT_CACHE_VERSION = 26
+SUPPORT_REPORT_CACHE_VERSION = 27
 
 # Separate raw key (not versioned/aged like the main report - see
 # `cache.read_raw`) for the trend chart's accumulating history log.
@@ -208,17 +210,26 @@ INTERCOM_INBOX_PREFIX = "g60t55rg"
 FR_TARGET_HOURS = 24.0
 RES_TARGET_DAYS = 21.0
 
-# Internal ticket-state labels (`ticket_custom_state_admin_label`) that mean
-# the ticket is finished from the report's point of view, even while the
-# Intercom conversation itself is still open/snoozed: it isn't counted as
-# open and its resolution clock stops. The plain "Waiting on partner" label
-# still leaves the ticket open with the clock running.
+# Internal ticket-state labels (`ticket_custom_state_admin_label`) that stop
+# the resolution clock even while the Intercom conversation is still
+# open/snoozed. The plain "Waiting on partner" label does not: the ticket
+# stays open and the clock keeps running.
 RESOLVED_TICKET_STATES = frozenset(
     {
         "Resolved",
         "Waiting on fix confirmation",
         "Won't fix",
         "Submitted feature request",
+        "Waiting on Partner (Info needed)",
+        "Waiting on Partner (confirm resolution)",
+    }
+)
+
+# These two stop the resolution clock (they are in `RESOLVED_TICKET_STATES`)
+# but stay in the open-ticket count. Every other resolved-type status is
+# left out of that count.
+OPEN_COUNT_KEPT_STATES = frozenset(
+    {
         "Waiting on Partner (Info needed)",
         "Waiting on Partner (confirm resolution)",
     }
@@ -291,8 +302,17 @@ def _ticket_state(conversation: Dict[str, Any]) -> str:
 
 
 def _is_ticket_resolved(conversation: Dict[str, Any]) -> bool:
-    """Ticket status is one of `RESOLVED_TICKET_STATES` (see there)."""
+    """Ticket status stops the resolution clock (`RESOLVED_TICKET_STATES`)."""
     return _ticket_state(conversation) in RESOLVED_TICKET_STATES
+
+
+def _excluded_from_open_count(conversation: Dict[str, Any]) -> bool:
+    """Resolved-type status that is also dropped from the open-ticket count.
+
+    The Waiting on Partner statuses in `OPEN_COUNT_KEPT_STATES` stop the
+    clock but remain open."""
+    state = _ticket_state(conversation)
+    return state in RESOLVED_TICKET_STATES and state not in OPEN_COUNT_KEPT_STATES
 
 
 def _week_end(week_start: float) -> float:
@@ -358,6 +378,20 @@ def _resolution_breached_at(conversation: Dict[str, Any], eval_ts: float) -> boo
         return False
     age = _resolution_age_days_at(conversation, eval_ts)
     return age is not None and age > RES_TARGET_DAYS
+
+
+def _live_out_of_resolution(conversation: Dict[str, Any], now: float) -> bool:
+    """Open-queue resolution miss: Urgent/High, clock still running, and older
+    than `RES_TARGET_DAYS`. A stopped clock is not a live miss; the weekly
+    cohort grades that ticket Met or Breached at the stop instead."""
+    if _is_ticket_resolved(conversation):
+        return False
+    created = conversation.get("created_at")
+    return bool(
+        created
+        and (now - created) / 86400.0 > RES_TARGET_DAYS
+        and _priority(conversation) in ("Urgent", "High")
+    )
 
 
 def _resolution_label(conversation: Dict[str, Any], eval_ts: float) -> str:
@@ -1107,9 +1141,7 @@ def _ticket_record(
 ) -> Dict[str, Any]:
     created = conversation.get("created_at")
     priority = _priority(conversation) or "(blank)"
-    out_of_resolution = bool(
-        created and (now - created) / 86400.0 > RES_TARGET_DAYS and priority in ("Urgent", "High")
-    )
+    out_of_resolution = _live_out_of_resolution(conversation, now)
     first_reply = _first_reply_at(conversation, reply_overrides)
     return {
         "id": conversation.get("id"),
@@ -1162,13 +1194,7 @@ def _area_metrics(
         and week_start <= c["statistics"]["first_close_at"] < now
     ]
     out_of_first_response = sum(1 for c in ku_open if _fr_breach(c, reply_overrides, now))
-    out_of_resolution = sum(
-        1
-        for c in ku_open
-        if c.get("created_at")
-        and (now - c["created_at"]) / 86400.0 > RES_TARGET_DAYS
-        and _priority(c) in ("Urgent", "High")
-    )
+    out_of_resolution = sum(1 for c in ku_open if _live_out_of_resolution(c, now))
 
     def _records(conversations: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         return [
@@ -1510,10 +1536,12 @@ def build_support_report(client: Optional[IntercomClient] = None) -> Dict[str, A
     # Weekly cohort = tickets *created* in the window (any state today).
     cohort_raw = [c for c in updated_raw if (c.get("created_at") or 0) >= cohort_since]
 
-    # "Open" = open + snoozed, always (see module docstring); a ticket
-    # whose status is in `RESOLVED_TICKET_STATES` is done even if Intercom
-    # still shows the conversation itself as open.
-    open_register = [c for c in open_raw + snoozed_raw if not _is_ticket_resolved(c)]
+    # "Open" = open + snoozed (see module docstring). Resolved, Waiting on
+    # fix confirmation, Won't fix, and Submitted feature request are left
+    # out even if Intercom still shows the conversation as open. Waiting on
+    # Partner (Info needed) and Waiting on Partner (confirm resolution)
+    # stay in; their resolution clock is stopped separately.
+    open_register = [c for c in open_raw + snoozed_raw if not _excluded_from_open_count(c)]
 
     # Key User tickets missing a reliable first-reply timestamp need
     # verifying - see `_verify_replies`: open (not snoozed) ones for the

@@ -2748,10 +2748,8 @@ function renderSupportReportTrendSVG(points, width, column, columnLabel, hiddenS
   const height = 220;
   const paddingLeft = 44;
   const paddingRight = 44;
-  const paddingTop = 14;
   const paddingBottom = 26;
   const plotWidth = Math.max(1, width - paddingLeft - paddingRight);
-  const plotHeight = height - paddingTop - paddingBottom;
   const n = points.length;
 
   const times = points.map((p) => new Date(p.at).getTime());
@@ -2768,6 +2766,14 @@ function renderSupportReportTrendSVG(points, width, column, columnLabel, hiddenS
   const timeSpan = timeMax - timeMin;
   const xFromTime = (t) => paddingLeft + ((t - timeMin) / timeSpan) * plotWidth;
   const xFor = (dataIndex) => xFromTime(times[dataIndex]);
+  // Nov 24 00:00 through Dec 9 00:00 Pacific (both dates are PST, UTC-8): the
+  // open count left out "Waiting on Partner (Info needed)" and "Waiting on
+  // Partner (confirm resolution)" for this stretch. Drawn above the plot.
+  const filterNoteStart = Date.parse("2026-11-24T08:00:00Z");
+  const filterNoteEnd = Date.parse("2026-12-09T08:00:00Z");
+  const showFilterNote = filterNoteEnd > timeMin && filterNoteStart < timeMax;
+  const paddingTop = showFilterNote ? 36 : 14;
+  const plotHeight = height - paddingTop - paddingBottom;
   const virtualLeftAt = new Date(virtualLeftTime).toISOString();
   const virtualRightAt = new Date(virtualRightTime).toISOString();
 
@@ -2818,6 +2824,25 @@ function renderSupportReportTrendSVG(points, width, column, columnLabel, hiddenS
 
   const maxValue = Math.max(1, ...series.flatMap((s) => s.values), ...responseDays.map((p) => p.v));
   const yFor = (v) => paddingTop + plotHeight - (v / maxValue) * plotHeight;
+  let filterNoteSvg = "";
+  if (showFilterNote) {
+    const x1 = Math.max(paddingLeft, xFromTime(filterNoteStart));
+    const x2 = Math.min(width - paddingRight, xFromTime(filterNoteEnd));
+    if (x2 - x1 >= 8) {
+      const y = 18;
+      const note = '"Waiting on Partner" was filtered out';
+      const noteWidth = note.length * 5.6;
+      let mid = (x1 + x2) / 2;
+      const half = noteWidth / 2;
+      if (mid - half < paddingLeft) mid = paddingLeft + half;
+      if (mid + half > width - paddingRight) mid = Math.max(paddingLeft + half, width - paddingRight - half);
+      filterNoteSvg =
+        `<line x1="${x1.toFixed(1)}" y1="${y.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y.toFixed(1)}" class="trend-filter-span" />` +
+        `<text x="${mid.toFixed(1)}" y="${(y - 6).toFixed(1)}" class="trend-filter-note" text-anchor="middle">${escapeHtml(
+          note
+        )}</text>`;
+    }
+  }
   const yPct = (pct) => paddingTop + plotHeight - (pct / 100) * plotHeight;
 
   const gridLines = [0, 0.25, 0.5, 0.75, 1]
@@ -2987,7 +3012,7 @@ function renderSupportReportTrendSVG(points, width, column, columnLabel, hiddenS
     responsesSvg = `<path d="${path}" fill="none" stroke="${color}" stroke-width="2" style="pointer-events:none" />${dots}`;
   }
 
-  return `<svg viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" class="trend-svg">${gridLines}${rightAxis || ""}${barsSvg}${seriesSvg}${responsesSvg}${xLabels}</svg>`;
+  return `<svg viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" class="trend-svg">${gridLines}${rightAxis || ""}${filterNoteSvg}${barsSvg}${seriesSvg}${responsesSvg}${xLabels}</svg>`;
 }
 
 let trendTooltipEl = null;

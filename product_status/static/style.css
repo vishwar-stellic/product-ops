@@ -1200,6 +1200,17 @@ body {
   stroke-width: 1;
 }
 
+.trend-filter-span {
+  stroke: var(--text);
+  stroke-width: 2;
+}
+
+.trend-filter-note {
+  fill: var(--text);
+  font-size: 10px;
+  font-weight: 600;
+}
+
 .trend-axis-label {
   fill: var(--text-faint);
   font-size: 10px;
