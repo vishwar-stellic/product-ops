@@ -762,7 +762,7 @@ def support_report_history():
 # the nightly cron below. Bump the version whenever build_quality_report's
 # shape changes so a same-day cache hit doesn't serve the old shape.
 QUALITY_REPORT_CACHE_KEY = "dashboard-quality-report"
-QUALITY_REPORT_CACHE_VERSION = 1
+QUALITY_REPORT_CACHE_VERSION = 2
 
 
 def _get_quality_report(force: bool) -> Dict[str, Any]:

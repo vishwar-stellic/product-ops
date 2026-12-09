@@ -171,18 +171,42 @@ def _open_at(issue: Dict[str, Any], moment: datetime) -> bool:
     return True
 
 
-def metrics_as_of(issues: List[Dict[str, Any]], moment: datetime, excluded_labels: List[str]) -> Dict[str, int]:
-    """Every Quality metric for one squad's prepared issues at `moment`."""
+# Delivery Report rows. Not part of the main Quality table. Urgent is 1 and
+# High is 2: the priorities that carry an SLA.
+DELIVERY_METRIC_KEYS = ("newHighPriorityBugs", "openHighPriorityPastSla")
+
+
+def metrics_as_of(
+    issues: List[Dict[str, Any]],
+    moment: datetime,
+    excluded_labels: List[str],
+    week_start: Optional[datetime] = None,
+) -> Dict[str, int]:
+    """Every Quality metric for one squad's prepared issues at `moment`.
+
+    `week_start` bounds "new high priority bugs": Urgent or High bugs created
+    after it and up through `moment`. Defaults to the seven days before
+    `moment`."""
     month_start = _month_start(moment)
+    if week_start is None:
+        week_start = moment - timedelta(days=7)
     out_of_sla = 0
     failed = 0
     active_high = 0
     incoming = 0
+    new_high = 0
+    open_high_past_sla = 0
+    excluded = set(excluded_labels)
     for issue in issues:
         sla = issue["sla"]
-        if _open_at(issue, moment):
-            if sla is not None and sla < moment and not (issue["labels"] & set(excluded_labels)):
+        high_priority = issue["priority"] in (1, 2)
+        open_now = _open_at(issue, moment)
+        if open_now:
+            past_sla = sla is not None and sla < moment and not (issue["labels"] & excluded)
+            if past_sla:
                 out_of_sla += 1
+                if high_priority:
+                    open_high_past_sla += 1
             if issue["priority"] == 2:
                 active_high += 1
         # Closed this month (up to `moment`) after the SLA deadline had passed.
@@ -192,22 +216,32 @@ def metrics_as_of(issues: List[Dict[str, Any]], moment: datetime, excluded_label
         ):
             failed += 1
         created = issue["created"]
-        if created is not None and month_start <= created <= moment and issue["priority"] in (1, 2):
+        if created is not None and month_start <= created <= moment and high_priority:
             incoming += 1
+        if created is not None and week_start < created <= moment and high_priority:
+            new_high += 1
     return {
         "slaQualityTotal": out_of_sla + failed,
         "currentlyOutOfSla": out_of_sla,
         "failedSlaThisMonth": failed,
         "currentlyActiveHighBugs": active_high,
         "incomingHighUrgentThisMonth": incoming,
+        "newHighPriorityBugs": new_high,
+        "openHighPriorityPastSla": open_high_past_sla,
     }
 
 
 def _points(issues, snapshots, excluded):
-    return [
-        {**snap, "values": metrics_as_of(issues, datetime.fromisoformat(snap["asOf"]), excluded)}
-        for snap in snapshots
-    ]
+    """One point per snapshot. A week's new bugs are those created since the
+    previous snapshot (seven days earlier for the first)."""
+    points = []
+    previous = None
+    for snap in snapshots:
+        moment = datetime.fromisoformat(snap["asOf"])
+        week_start = previous if previous is not None else moment - timedelta(days=7)
+        points.append({**snap, "values": metrics_as_of(issues, moment, excluded, week_start)})
+        previous = moment
+    return points
 
 
 def build_quality_report(
@@ -247,7 +281,13 @@ def build_quality_report(
 
     def summed(field: str, snapshots: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         return [
-            {**snap, "values": {m["key"]: sum(sq[field][i]["values"][m["key"]] for sq in squads) for m in QUALITY_REPORT_METRICS}}
+            {
+                **snap,
+                "values": {
+                    key: sum(sq[field][i]["values"][key] for sq in squads)
+                    for key in [m["key"] for m in QUALITY_REPORT_METRICS] + list(DELIVERY_METRIC_KEYS)
+                },
+            }
             for i, snap in enumerate(snapshots)
         ]
 

@@ -5347,6 +5347,8 @@ let qualityReportLoaded = false;
 let qualityReportColumn = "TOTAL";
 // Metric keys toggled off by clicking their legend item (session-only).
 const qualityReportHiddenSeries = new Set();
+// Previous months whose week rows are expanded in the Quality table.
+const qualityReportOpenMonths = new Set();
 
 function qualityReportSections() {
   const d = qualityReportData;
@@ -5536,37 +5538,90 @@ function mountQualityReportCharts() {
   });
 }
 
+function qualityReportMonthKey(time) {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Los_Angeles",
+    year: "numeric",
+    month: "2-digit",
+  }).format(new Date(time));
+}
+
+function qualityReportMonthLabel(time) {
+  return new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Los_Angeles",
+    month: "short",
+    year: "numeric",
+  }).format(new Date(time));
+}
+
 function renderQualityReportTable(section, selection) {
   const metrics = qualityReportData.metrics;
   const head = metrics.map((m) => `<th class="num">${escapeHtml(m.label)}</th>`).join("");
+  const cells = (p) => metrics.map((m) => `<td class="num">${p.values[m.key] ?? "—"}</td>`).join("");
   // Rows for whole/last-day-of-month values get a slightly different tint.
-  const rowHtml = (label, p, monthRow = false) =>
-    `<tr${monthRow ? ' class="quality-report-month-row"' : ""}><td>${label}</td>${metrics.map((m) => `<td class="num">${p.values[m.key] ?? "—"}</td>`).join("")}</tr>`;
-  // Wednesday rows, plus a row for the last day of each month that ended
-  // inside the window (shown on the Wednesday row itself when they coincide).
+  const rowHtml = (label, p, extra = "") =>
+    `<tr${extra}><td>${label}</td>${cells(p)}</tr>`;
+  // Wednesday rows, newest first, plus a row for the last day of each month
+  // that ended inside the window. Previous months collapse to one row.
   const firstAsOf = new Date(selection.weekly[0].asOf).getTime();
   const monthEndBadge = ' <span class="label-badge">month end</span>';
-  const weeklyRows = qualityReportEntries(selection)
-    .reverse()
-    .map((e) =>
-      rowHtml(
-        `${escapeHtml(e.label)}${e.today ? ' <span class="label-badge">today</span>' : ""}${e.monthEnd ? monthEndBadge : ""}`,
-        e.point,
-        e.monthEnd
-      )
-    )
+  const entries = qualityReportEntries(selection).reverse();
+  const currentKey = entries.length ? qualityReportMonthKey(entries[0].time) : "";
+  const groups = [];
+  entries.forEach((entry) => {
+    const key = qualityReportMonthKey(entry.time);
+    let group = groups.find((item) => item.key === key);
+    if (!group) {
+      group = { key, label: qualityReportMonthLabel(entry.time), current: key === currentKey, entries: [] };
+      groups.push(group);
+    }
+    group.entries.push(entry);
+  });
+  const weeklyRows = groups
+    .map((group) => {
+      const weekRow = (entry, child) => {
+        const label = `${escapeHtml(entry.label)}${entry.today ? ' <span class="label-badge">today</span>' : ""}${
+          entry.monthEnd ? monthEndBadge : ""
+        }`;
+        const extra = child
+          ? ` class="quality-report-month-child${entry.monthEnd ? " quality-report-month-row" : ""}" data-quality-month="${escapeHtml(
+              group.key
+            )}"${qualityReportOpenMonths.has(group.key) ? "" : " hidden"}`
+          : entry.monthEnd
+            ? ' class="quality-report-month-row"'
+            : "";
+        return rowHtml(label, entry.point, extra);
+      };
+      if (group.current) return group.entries.map((entry) => weekRow(entry, false)).join("");
+      const summary = group.entries.find((entry) => entry.monthEnd) || group.entries[0];
+      const open = qualityReportOpenMonths.has(group.key);
+      const toggle = rowHtml(
+        `<span class="quality-month-caret">${open ? "▾" : "▸"}</span> ${escapeHtml(group.label)}`,
+        summary.point,
+        ` class="quality-report-month-row quality-report-month-toggle" data-quality-month-toggle="${escapeHtml(
+          group.key
+        )}" role="button" tabindex="0"`
+      );
+      return toggle + group.entries.map((entry) => weekRow(entry, true)).join("");
+    })
     .join("");
   // Whole-month rows for the months that ended BEFORE the Wednesday window
   // starts (the window's own months are covered by the month-end rows above).
   const olderMonths = selection.monthly.filter((p) => !p.partial && new Date(p.asOf).getTime() < firstAsOf);
   const monthRows = olderMonths
-    .map((p) => rowHtml(`${escapeHtml(p.label)} <span class="label-badge">full month</span>`, p, true))
+    .map((p) =>
+      rowHtml(
+        `${escapeHtml(p.label)} <span class="label-badge">full month</span>`,
+        p,
+        ' class="quality-report-month-row"'
+      )
+    )
     .reverse()
     .join("");
   return `<table class="data-table quality-report-table">
       <thead><tr><th>Date</th>${head}</tr></thead>
       <tbody>
-        <tr class="quality-report-divider"><td colspan="${metrics.length + 1}">Every Wednesday — last ${qualityReportData.weeks} weeks, with a row for each month-end day</td></tr>
+        <tr class="quality-report-divider"><td colspan="${metrics.length + 1}">Every Wednesday — last ${qualityReportData.weeks} weeks. This month is open. Click an earlier month to show its weeks.</td></tr>
         ${weeklyRows}
         <tr class="quality-report-divider"><td colspan="${metrics.length + 1}">Earlier months — one row per month (value for the whole month)</td></tr>
         ${monthRows}
@@ -5580,6 +5635,104 @@ function renderQualityReportTables() {
     const el = els.qualityReportContainer.querySelector(`.quality-report-table-wrap[data-section="${section.id}"]`);
     if (el) el.innerHTML = renderQualityReportTable(section, selection);
   });
+  const delivery = els.qualityReportContainer.querySelector(".quality-delivery-wrap");
+  if (delivery) delivery.innerHTML = renderQualityDeliveryReport(selection);
+}
+
+// Last three Wednesday snapshots, oldest first. Trend compares the latest
+// week with the one before it.
+function qualityDeliveryTable(selection) {
+  const weeks = ((selection && selection.weekly) || []).slice(-3);
+  const columns = weeks.map((week) => ({
+    label: `${week.label}${week.partial ? " (so far)" : ""}`,
+  }));
+  columns.push({ label: "Trend" });
+  const cellsFor = (key) => {
+    const values = weeks.map((week) => {
+      const value = week.values && week.values[key];
+      return typeof value === "number" ? value : null;
+    });
+    const shown = values.map((value) => (value === null ? "—" : String(value)));
+    const latest = values.length ? values[values.length - 1] : null;
+    const previous = values.length > 1 ? values[values.length - 2] : null;
+    let trend = "—";
+    if (latest !== null && previous !== null) {
+      const delta = latest - previous;
+      trend = delta === 0 ? "no change" : `${delta > 0 ? "↑" : "↓"} ${Math.abs(delta)}`;
+    }
+    return [...shown, trend];
+  };
+  return {
+    squad: (selection && selection.name) || "Total",
+    columns,
+    rows: [
+      { label: "New high priority bugs per week", cells: cellsFor("newHighPriorityBugs") },
+      { label: "Open high priority bugs past SLA", cells: cellsFor("openHighPriorityPastSla") },
+    ],
+  };
+}
+
+function qualityDeliveryClipboardHtml(table) {
+  const cell = (text, tag) => `<${tag}>${escapeHtml(text)}</${tag}>`;
+  const head = `<tr>${cell("Metric", "th")}${table.columns.map((column) => cell(column.label, "th")).join("")}</tr>`;
+  const body = table.rows
+    .map((row) => `<tr>${cell(row.label, "td")}${row.cells.map((value) => cell(value, "td")).join("")}</tr>`)
+    .join("");
+  const caption = table.squad ? `<caption>Delivery Report — ${escapeHtml(table.squad)}</caption>` : "";
+  return `<table>${caption}<thead>${head}</thead><tbody>${body}</tbody></table>`;
+}
+
+async function copyQualityDeliveryTable(button) {
+  const table = qualityDeliveryTable(qualityReportSelection());
+  const plain = [
+    `Delivery Report — ${table.squad}`,
+    ["Metric", ...table.columns.map((column) => column.label)].join("\t"),
+    ...table.rows.map((row) => [row.label, ...row.cells].join("\t")),
+  ].join("\n");
+  const html = qualityDeliveryClipboardHtml(table);
+  try {
+    if (navigator.clipboard && window.ClipboardItem) {
+      await navigator.clipboard.write([
+        new ClipboardItem({
+          "text/html": new Blob([html], { type: "text/html" }),
+          "text/plain": new Blob([plain], { type: "text/plain" }),
+        }),
+      ]);
+    } else {
+      await navigator.clipboard.writeText(plain);
+    }
+    button.textContent = "Copied";
+  } catch (err) {
+    button.textContent = "Copy failed";
+  }
+  window.setTimeout(() => {
+    if (button.isConnected) button.textContent = "Rukhsar Button";
+  }, 2000);
+}
+
+function renderQualityDeliveryReport(selection) {
+  const table = qualityDeliveryTable(selection);
+  const head = table.columns.map((column) => `<th class="num">${escapeHtml(column.label)}</th>`).join("");
+  const body = table.rows
+    .map(
+      (row) =>
+        `<tr><td>${escapeHtml(row.label)}</td>${row.cells
+          .map((value) => `<td class="num">${escapeHtml(value)}</td>`)
+          .join("")}</tr>`
+    )
+    .join("");
+  return `
+    <div class="squad-block">
+      <div class="overall-performance-head">
+        <h3 class="block-title">Delivery Report <span class="label-badge">${escapeHtml(table.squad)}</span></h3>
+        <button type="button" class="btn btn-primary btn-sm" data-quality-delivery-copy>Rukhsar Button</button>
+      </div>
+      <table class="data-table overall-performance-table">
+        <thead><tr><th>Metric</th>${head}</tr></thead>
+        <tbody>${body}</tbody>
+      </table>
+      <p class="empty-note">Showing ${escapeHtml(table.squad)}, the same choice as the buttons at the top. The columns are the last three Wednesday snapshots, oldest first. New high priority bugs are Urgent or High bugs created since the previous Wednesday. Open high priority bugs past SLA are Urgent or High bugs still open whose SLA deadline has passed. Trend is the change from the previous week to the latest week. An upward arrow is more bugs.</p>
+    </div>`;
 }
 
 function renderQualityReport(data) {
@@ -5602,6 +5755,7 @@ function renderQualityReport(data) {
     </div>
     ${sections}
     <div class="quality-report-table-wrap" data-section="weekly"></div>
+    <div class="quality-delivery-wrap"></div>
     <p class="empty-note trend-cohort-note">
       Each series is a row of the EPD Report's Quality table, replayed from each issue's own dates, so the latest points match that table.
       Past points use each issue's current priority and SLA time. Total adds the squads together.
@@ -5622,6 +5776,19 @@ if (els.qualityReportContainer) {
     mountQualityReportCharts();
   });
   els.qualityReportContainer.addEventListener("click", (event) => {
+    const monthToggle = event.target.closest("[data-quality-month-toggle]");
+    if (monthToggle && qualityReportData) {
+      const key = monthToggle.dataset.qualityMonthToggle;
+      if (qualityReportOpenMonths.has(key)) qualityReportOpenMonths.delete(key);
+      else qualityReportOpenMonths.add(key);
+      renderQualityReportTables();
+      return;
+    }
+    const copyDelivery = event.target.closest("[data-quality-delivery-copy]");
+    if (copyDelivery) {
+      copyQualityDeliveryTable(copyDelivery);
+      return;
+    }
     const legendItem = event.target.closest(".trend-legend-item");
     if (!legendItem || !qualityReportData) return;
     const key = legendItem.dataset.seriesKey;

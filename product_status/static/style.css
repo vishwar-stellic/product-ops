@@ -2122,6 +2122,10 @@ body {
   margin-top: 14px;
 }
 
+#quality-report-container .quality-delivery-wrap {
+  margin-top: 28px;
+}
+
 #quality-report-container .quality-report-divider td {
   background: var(--panel-2, rgba(255, 255, 255, 0.04));
   font-size: 11px;
@@ -2134,4 +2138,17 @@ body {
 /* Month / month-end rows: a faint blue tint so they stand out from plain Wednesday rows */
 #quality-report-container .quality-report-month-row td {
   background: rgba(110, 139, 255, 0.09);
+}
+
+#quality-report-container .quality-report-month-toggle {
+  cursor: pointer;
+}
+
+#quality-report-container .quality-month-caret {
+  display: inline-block;
+  width: 1em;
+}
+
+#quality-report-container .quality-report-month-child td:first-child {
+  padding-left: 28px;
 }
