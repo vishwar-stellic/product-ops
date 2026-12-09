@@ -12,6 +12,9 @@ from .config import LINEAR_GRAPHQL_URL, get_api_key
 
 MAX_RETRIES = 5
 INITIAL_BACKOFF_SECONDS = 1.5
+# A slow Linear query (the previous-sprint fetch on the EPD cron) was failing
+# at 30s. Two minutes stays well inside the 800s function limit.
+REQUEST_TIMEOUT_SECONDS = 120
 
 
 class LinearGraphQLError(RuntimeError):
@@ -38,7 +41,9 @@ class LinearClient:
         backoff = INITIAL_BACKOFF_SECONDS
 
         for attempt in range(1, MAX_RETRIES + 1):
-            response = self._session.post(LINEAR_GRAPHQL_URL, json=payload, timeout=30)
+            response = self._session.post(
+                LINEAR_GRAPHQL_URL, json=payload, timeout=REQUEST_TIMEOUT_SECONDS
+            )
 
             if response.status_code == 429 or response.status_code >= 500:
                 if attempt == MAX_RETRIES:
